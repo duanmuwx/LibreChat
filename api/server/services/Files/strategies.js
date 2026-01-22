@@ -166,25 +166,58 @@ const openAIStrategy = () => ({
  * Code Output Strategy Functions
  *
  * Note: null values mean that the strategy is not supported.
+ * Updated to use new orchestrator-based code execution
  * */
-const codeOutputStrategy = () => ({
-  /** @type {typeof saveFileFromURL | null} */
-  saveURL: null,
-  /** @type {typeof getLocalFileURL | null} */
-  getFileURL: null,
-  /** @type {typeof saveLocalBuffer | null} */
-  saveBuffer: null,
-  /** @type {typeof processLocalAvatar | null} */
-  processAvatar: null,
-  /** @type {typeof uploadLocalImage | null} */
-  handleImageUpload: null,
-  /** @type {typeof prepareImagesLocal | null} */
-  prepareImagePayload: null,
-  /** @type {typeof deleteLocalFile | null} */
-  deleteFile: null,
-  handleFileUpload: uploadCodeEnvFile,
-  getDownloadStream: getCodeOutputDownloadStream,
-});
+const codeOutputStrategy = () => {
+  const { getOrchestrator } = require('./Code');
+
+  return {
+    /** @type {typeof saveFileFromURL | null} */
+    saveURL: null,
+    /** @type {typeof getLocalFileURL | null} */
+    getFileURL: null,
+    /** @type {typeof saveLocalBuffer | null} */
+    saveBuffer: null,
+    /** @type {typeof processLocalAvatar | null} */
+    processAvatar: null,
+    /** @type {typeof uploadLocalImage | null} */
+    handleImageUpload: null,
+    /** @type {typeof prepareImagesLocal | null} */
+    prepareImagePayload: null,
+    /** @type {typeof deleteLocalFile | null} */
+    deleteFile: null,
+
+    // Use orchestrator for file upload
+    handleFileUpload: async (params) => {
+      try {
+        const orchestrator = getOrchestrator();
+        return await orchestrator.uploadFile({
+          stream: params.stream,
+          filename: params.filename,
+          userId: params.req.user.id,
+          sessionId: params.entity_id,
+          apiKey: params.apiKey,
+        });
+      } catch (error) {
+        // Fallback to original if orchestrator fails
+        const { uploadCodeEnvFile } = require('./Code/crud');
+        return await uploadCodeEnvFile(params);
+      }
+    },
+
+    // Use orchestrator for file download
+    getDownloadStream: async (req, fileIdentifier, apiKey) => {
+      try {
+        const orchestrator = getOrchestrator();
+        return await orchestrator.downloadFile(fileIdentifier, apiKey);
+      } catch (error) {
+        // Fallback to original if orchestrator fails
+        const { getCodeOutputDownloadStream } = require('./Code/crud');
+        return await getCodeOutputDownloadStream(fileIdentifier, apiKey);
+      }
+    },
+  };
+};
 
 const mistralOCRStrategy = () => ({
   /** @type {typeof saveFileFromURL | null} */

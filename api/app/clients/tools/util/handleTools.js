@@ -264,7 +264,10 @@ const loadTools = async ({
           authFields: [EnvVar.CODE_API_KEY],
         });
         const codeApiKey = authValues[EnvVar.CODE_API_KEY];
-        const { files, toolContext } = await primeCodeFiles(
+
+        // Use new orchestrator-based file priming
+        const { primeFiles } = require('~/server/services/Code');
+        const { files, toolContext } = await primeFiles(
           {
             ...options,
             agentId: agent?.id,
@@ -274,10 +277,13 @@ const loadTools = async ({
         if (toolContext) {
           toolContextMap[tool] = toolContext;
         }
+
+        // Use new tool creation that works with orchestrator
+        const { createCodeExecutionTool } = require('~/server/services/Code');
         const CodeExecutionTool = createCodeExecutionTool({
-          user_id: user,
+          userId: user,
           files,
-          ...authValues,
+          apiKey: codeApiKey,
         });
         CodeExecutionTool.apiKey = codeApiKey;
         return CodeExecutionTool;

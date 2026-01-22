@@ -1,0 +1,201 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'LibreChat Code Execution Infrastructure - Lambda and S3 (Python 3.12 only)'
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: production
+    Description: Environment name (production, staging, development)
+    AllowedValues:
+      - production
+      - staging
+      - development
+
+  LambdaMemorySize:
+    Type: Number
+    Default: 2048
+    Description: Memory allocation for Lambda function (MB)
+    MinValue: 512
+    MaxValue: 10240
+
+  LambdaTimeout:
+    Type: Number
+    Default: 300
+    Description: Lambda function timeout (seconds, max 900)
+    MinValue: 60
+    MaxValue: 900
+
+Resources:
+  # S3 Bucket for code execution files
+  CodeExecutionBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub 'librechat-code-exec-${EnvironmentName}-${AWS::AccountId}'
+      LifecycleConfiguration:
+        Rules:
+          - Id: DeleteOldSessions
+            Status: Enabled
+            ExpirationInDays: 1
+            Prefix: sessions/
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration:
+        Status: Suspended
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      Tags:
+        - Key: Application
+          Value: LibreChat
+        - Key: Component
+          Value: CodeExecution
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  # Note: ECR Repository is created separately by deploy.sh before stack creation
+  # This allows the Docker image to be built and pushed before Lambda function creation
+
+  # IAM Role for Lambda execution
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub 'librechat-code-executor-role-${EnvironmentName}'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: S3Access
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:ListBucket
+                  - s3:HeadObject
+                Resource:
+                  - !GetAtt CodeExecutionBucket.Arn
+                  - !Sub '${CodeExecutionBucket.Arn}/*'
+      Tags:
+        - Key: Application
+          Value: LibreChat
+        - Key: Component
+          Value: CodeExecution
+
+  # Lambda Function
+  CodeExecutorFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub 'librechat-code-executor-${EnvironmentName}'
+      Role: !GetAtt LambdaExecutionRole.Arn
+      PackageType: Image
+      Code:
+        ImageUri: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/librechat-code-executor-${EnvironmentName}:latest'
+      MemorySize: !Ref LambdaMemorySize
+      Timeout: !Ref LambdaTimeout
+      EphemeralStorage:
+        Size: 2048
+      Environment:
+        Variables:
+          S3_BUCKET: !Ref CodeExecutionBucket
+          ENVIRONMENT: !Ref EnvironmentName
+          LOG_LEVEL: INFO
+      Tags:
+        - Key: Application
+          Value: LibreChat
+        - Key: Component
+          Value: CodeExecution
+        - Key: Environment
+          Value: !Ref EnvironmentName
+
+  # CloudWatch Log Group
+  LambdaLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${CodeExecutorFunction}'
+      RetentionInDays: 7
+
+  # CloudWatch Alarms
+  LambdaErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub 'librechat-code-executor-errors-${EnvironmentName}'
+      AlarmDescription: Alert when Lambda function error rate exceeds threshold
+      MetricName: Errors
+      Namespace: AWS/Lambda
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 10
+      ComparisonOperator: GreaterThanThreshold
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref CodeExecutorFunction
+      TreatMissingData: notBreaching
+
+  LambdaThrottleAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub 'librechat-code-executor-throttles-${EnvironmentName}'
+      AlarmDescription: Alert when Lambda function is throttled
+      MetricName: Throttles
+      Namespace: AWS/Lambda
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanThreshold
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref CodeExecutorFunction
+      TreatMissingData: notBreaching
+
+Outputs:
+  BucketName:
+    Description: S3 bucket name for code execution
+    Value: !Ref CodeExecutionBucket
+    Export:
+      Name: !Sub '${AWS::StackName}-BucketName'
+
+  FunctionName:
+    Description: Lambda function name
+    Value: !Ref CodeExecutorFunction
+    Export:
+      Name: !Sub '${AWS::StackName}-FunctionName'
+
+  FunctionArn:
+    Description: Lambda function ARN
+    Value: !GetAtt CodeExecutorFunction.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-FunctionArn'
+
+  ECRRepositoryUri:
+    Description: ECR repository URI for pushing Docker images
+    Value: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/librechat-code-executor-${EnvironmentName}'
+    Export:
+      Name: !Sub '${AWS::StackName}-ECRRepositoryUri'
+
+  Region:
+    Description: AWS Region
+    Value: !Ref AWS::Region
+    Export:
+      Name: !Sub '${AWS::StackName}-Region'
+
+  EnvironmentVariables:
+    Description: Environment variables to add to .env file
+    Value: !Sub |
+      CODE_EXECUTION_BACKEND=lambda
+      AWS_LAMBDA_FUNCTION_NAME=${CodeExecutorFunction}
+      AWS_CODE_EXEC_BUCKET=${CodeExecutionBucket}
+      AWS_CODE_EXEC_REGION=${AWS::Region}
